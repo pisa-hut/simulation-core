@@ -8,13 +8,18 @@ from simcore.monitoring.sample import LogRow, MonitorSample
 
 from .base import Recorder
 from .collision_events import CollisionEventsRecorder
+from .spatial_events import SpatialEventDetector
 
 SCENARIO_EVENT_FIELDS = (
     "step_index",
     "sim_time_ms",
     "event_type",
+    "event_name",
     "actor_id",
     "actor_id_b",
+    "actor_sim_tracking_id",
+    "actor_entity_name",
+    "actor_is_ego",
     "x",
     "y",
     "z",
@@ -28,6 +33,11 @@ class ScenarioEventsRecorder(Recorder):
     def __init__(self, config: dict):
         super().__init__(config)
         self._collision_helper = CollisionEventsRecorder({**config, "type": "collision_events"})
+        context = config.get("_context", {})
+        position_parser = context.get("position_parser") if isinstance(context, dict) else None
+        self._spatial_detector = SpatialEventDetector(
+            config.get("spatial_events"), position_parser=position_parser
+        )
         self._started = False
         self._last_sample: MonitorSample | None = None
 
@@ -44,6 +54,7 @@ class ScenarioEventsRecorder(Recorder):
         self._started = False
         self._last_sample = None
         self._collision_helper.reset()
+        self._spatial_detector.reset()
 
     def record(self, sample: MonitorSample) -> list[LogRow]:
         self._last_sample = sample
@@ -65,6 +76,23 @@ class ScenarioEventsRecorder(Recorder):
                     z=row.get("z"),
                     source=row.get("position_source") or "runner",
                     contact_region_json=row.get("contact_region_json", ""),
+                )
+            )
+        for event in self._spatial_detector.record(sample.runtime_frame):
+            rows.append(
+                self._event_row(
+                    sample,
+                    event.event_type,
+                    event_name=event.event_name,
+                    actor_id=event.actor.actor_id,
+                    actor_sim_tracking_id=event.actor.sim_tracking_id,
+                    actor_entity_name=event.actor.entity_name,
+                    actor_is_ego=event.actor.is_ego,
+                    x=event.actor.x,
+                    y=event.actor.y,
+                    z=event.actor.z,
+                    source="runner_spatial",
+                    details=event.details,
                 )
             )
         return rows
@@ -103,8 +131,12 @@ class ScenarioEventsRecorder(Recorder):
         sample: MonitorSample,
         event_type: str,
         *,
+        event_name: Any = None,
         actor_id: Any = None,
         actor_id_b: Any = None,
+        actor_sim_tracking_id: Any = None,
+        actor_entity_name: Any = None,
+        actor_is_ego: Any = None,
         x: Any = None,
         y: Any = None,
         z: Any = None,
@@ -118,8 +150,12 @@ class ScenarioEventsRecorder(Recorder):
                 "step_index": sample.step_index,
                 "sim_time_ms": sample.sim_time_ms,
                 "event_type": event_type,
+                "event_name": event_name,
                 "actor_id": actor_id,
                 "actor_id_b": actor_id_b,
+                "actor_sim_tracking_id": actor_sim_tracking_id,
+                "actor_entity_name": actor_entity_name,
+                "actor_is_ego": actor_is_ego,
                 "x": x,
                 "y": y,
                 "z": z,

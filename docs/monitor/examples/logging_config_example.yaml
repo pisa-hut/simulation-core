@@ -84,6 +84,37 @@ logging:
       output: scenario_events.csv
       actor_a: {role: ego}
       deduplicate: true
+      spatial_events:
+        # Enter/exit a 1 m circular region around a world position.
+        - name: ego_at_merge_point
+          actors: {role: ego}
+          type: point
+          position:
+            type: WorldPosition
+            x: 82.36
+            y: -59.56
+            z: 0.0
+          radius_m: 1.0
+          transitions: [enter, exit]
+
+        # Cross the infinite world-coordinate line y = 6 in either direction.
+        - name: any_actor_crosses_y_6
+          actors: all
+          type: line
+          axis: y
+          value: 6.0
+          mode: cross
+          direction: any
+
+        # Enter/exit the 0.5 m band around x = 20.
+        - name: cutin_near_x_20
+          actors: {entity_name: CutInVehicle}
+          type: line
+          axis: x
+          value: 20.0
+          mode: near
+          tolerance_m: 0.5
+          transitions: [enter, exit]
 
   # Scenario-level metrics are merged into one row in result.csv.
   # basic_summary is included by default as `run.*`.
@@ -113,6 +144,16 @@ logging:
           field: acceleration
         transforms: [negate, positive_part]
         aggregations: [max, mean, std]
+        include_extrema_location: true
+
+      # Last valid observation for a specific actor, with its sample location.
+      - type: numeric_summary
+        name: cutin_final_speed
+        source:
+          type: kinematic
+          actor: {entity_name: CutInVehicle}
+          field: speed
+        aggregations: [last]
         include_extrema_location: true
 
       - type: numeric_summary

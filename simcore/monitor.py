@@ -223,7 +223,9 @@ class Monitor:
             build_frame_recorders(frame_recorder_configs) if self.frame_logging_enabled else []
         )
         self.table_recorders = (
-            build_recorders(table_recorder_configs) if self.logging_enabled else []
+            build_recorders(table_recorder_configs, context=self.condition_context)
+            if self.logging_enabled
+            else []
         )
         if self.summary_logging_enabled:
             summary_recorder_configs = self._summary_recorder_configs(

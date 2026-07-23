@@ -81,6 +81,34 @@ def test_numeric_accumulator_skips_invalid_values_and_keeps_first_extremum() -> 
     }
 
 
+def test_numeric_summary_keeps_last_valid_actor_value_and_location() -> None:
+    recorder = NumericSummaryRecorder(
+        {
+            "type": "numeric_summary",
+            "name": "cutin_final_speed",
+            "source": {
+                "type": "kinematic",
+                "actor_id": 7,
+                "field": "speed",
+            },
+            "aggregations": ["last"],
+            "include_extrema_location": True,
+        }
+    )
+
+    recorder.update(make_sample(0, 0, make_object(7, speed=3.0)))
+    recorder.update(make_sample(1, 1_000_000, make_object(7, speed=5.0)))
+    recorder.update(make_sample(2, 2_000_000, make_object(0, speed=9.0)))
+    recorder.update(make_sample(3, 3_000_000, make_object(7, speed=nan)))
+
+    assert recorder.accumulator.record() == {
+        "last": 5.0,
+        "count": 2,
+        "last_step_index": 1,
+        "last_sim_time_ms": 1.0,
+    }
+
+
 def test_numeric_summary_with_no_valid_samples_outputs_empty_statistics() -> None:
     recorder = NumericSummaryRecorder(
         {
@@ -103,6 +131,20 @@ def test_numeric_summary_with_no_valid_samples_outputs_empty_statistics() -> Non
         "count": 0,
         "min_step_index": None,
         "min_sim_time_ms": None,
+    }
+
+
+def test_last_outputs_empty_value_and_location_without_valid_samples() -> None:
+    accumulator = NumericAccumulator(["last"], include_extrema_location=True)
+
+    accumulator.update(None, make_sample(0, 0))
+    accumulator.update(float("inf"), make_sample(1, 1_000_000))
+
+    assert accumulator.record() == {
+        "last": None,
+        "count": 0,
+        "last_step_index": None,
+        "last_sim_time_ms": None,
     }
 
 

@@ -620,6 +620,62 @@ logging:
     )
 
 
+def test_monitor_writes_spatial_events_into_scenario_timeline(tmp_path: Path) -> None:
+    config_path = write_config(
+        tmp_path,
+        """
+logging:
+  enabled: true
+  tables:
+    - type: scenario_events
+      name: scenario_events
+      output: scenario_events.csv
+      spatial_events:
+        - name: all_cross_origin
+          actors: all
+          type: point
+          position: {type: WorldPosition, x: 0.0, y: 0.0}
+          radius_m: 1.0
+""",
+    )
+    output_base = tmp_path / "outputs"
+    monitor = Monitor(
+        config_path=str(config_path),
+        log_file=str(output_base / "monitor_log.csv"),
+        av=FakeEndpoint(),
+        sim=FakeEndpoint(),
+    )
+
+    monitor.reset("case_1")
+    monitor.update(
+        0,
+        SimpleNamespace(objects=[make_object(3, -2.0, 0.0)], collision=[]),
+        None,
+    )
+    monitor.update(
+        100_000_000,
+        SimpleNamespace(objects=[make_object(3, 2.0, 0.0)], collision=[]),
+        None,
+    )
+    monitor.finalize(status="finished")
+
+    rows = read_csv(output_base / "case_1" / "monitor" / "scenario_events.csv")
+    assert [row["event_type"] for row in rows] == [
+        "scenario_start",
+        "point_enter",
+        "point_exit",
+        "scenario_end",
+    ]
+    assert rows[1]["event_name"] == "all_cross_origin"
+    assert rows[1]["actor_id"] == "3"
+    assert rows[1]["sim_time_ms"] == "100.000000"
+    assert rows[1]["source"] == "runner_spatial"
+    assert json.loads(rows[1]["details_json"])["boundary_position"] == {
+        "x": -1.0,
+        "y": 0.0,
+    }
+
+
 def test_pair_ttc_frame_recorder_explains_empty_ttc(tmp_path: Path) -> None:
     config_path = write_config(
         tmp_path,
@@ -1009,6 +1065,15 @@ logging:
           source_actor_id: 0
           target_actor_id: 1
         aggregations: [min, max, mean]
+
+      - type: numeric_summary
+        name: ego_final_speed
+        source:
+          type: kinematic
+          actor_id: 0
+          field: speed
+        aggregations: [last]
+        include_extrema_location: true
 """,
     )
     output_base = tmp_path / "outputs"
@@ -1072,6 +1137,10 @@ logging:
     assert row["ego_to_agent_1_distance.min"] == "6.000000"
     assert row["ego_to_agent_1_distance.max"] == "10.000000"
     assert row["ego_to_agent_1_distance.mean"] == "8.000000"
+    assert row["ego_final_speed.last"] == "2.000000"
+    assert row["ego_final_speed.count"] == "2"
+    assert row["ego_final_speed.last_step_index"] == "1"
+    assert row["ego_final_speed.last_sim_time_ms"] == "1.000000"
 
 
 def test_monitor_appends_summary_and_checks_last_finished_status(tmp_path: Path) -> None:

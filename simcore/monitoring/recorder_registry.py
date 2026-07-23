@@ -24,13 +24,16 @@ def load_recorder_class(type_name: str):
     return getattr(module, class_name)
 
 
-def build_recorders(configs: list[dict]):
+def build_recorders(configs: list[dict], *, context: dict | None = None):
     recorders = []
     for config in configs:
         if not isinstance(config, dict):
             raise ValueError(f"Recorder config must be a mapping, got: {config!r}")
         if "type" not in config:
             raise ValueError(f"Recorder config must have 'type', got: {config}")
-        recorder_class = load_recorder_class(str(config["type"]).lower())
-        recorders.append(recorder_class(config))
+        effective_config = dict(config)
+        if context is not None:
+            effective_config["_context"] = context
+        recorder_class = load_recorder_class(str(effective_config["type"]).lower())
+        recorders.append(recorder_class(effective_config))
     return recorders

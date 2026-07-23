@@ -6,7 +6,7 @@ from typing import Any
 
 from simcore.monitoring.sample import MonitorSample
 
-SUPPORTED_AGGREGATIONS = ("min", "max", "mean", "std")
+SUPPORTED_AGGREGATIONS = ("min", "max", "mean", "std", "last")
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ class NumericAccumulator:
         fields.append("count")
         if self.include_extrema_location:
             for aggregation in self.aggregations:
-                if aggregation in {"min", "max"}:
+                if aggregation in {"min", "max", "last"}:
                     fields.extend(
                         (
                             f"{aggregation}_step_index",
@@ -47,6 +47,7 @@ class NumericAccumulator:
         self.m2 = 0.0
         self.minimum: Extremum | None = None
         self.maximum: Extremum | None = None
+        self.latest: Extremum | None = None
 
     def update(self, value: float | None, sample: MonitorSample) -> None:
         if value is None or not isfinite(value):
@@ -58,6 +59,7 @@ class NumericAccumulator:
         self.m2 += delta * (value - self.mean)
 
         location = Extremum(value, sample.step_index, sample.sim_time_ms)
+        self.latest = location
         if self.minimum is None or value < self.minimum.value:
             self.minimum = location
         if self.maximum is None or value > self.maximum.value:
@@ -71,14 +73,19 @@ class NumericAccumulator:
 
         if self.include_extrema_location:
             for aggregation in self.aggregations:
-                if aggregation not in {"min", "max"}:
+                if aggregation not in {"min", "max", "last"}:
                     continue
-                extremum = self.minimum if aggregation == "min" else self.maximum
+                if aggregation == "min":
+                    location = self.minimum
+                elif aggregation == "max":
+                    location = self.maximum
+                else:
+                    location = self.latest
                 values[f"{aggregation}_step_index"] = (
-                    extremum.step_index if extremum is not None else None
+                    location.step_index if location is not None else None
                 )
                 values[f"{aggregation}_sim_time_ms"] = (
-                    extremum.sim_time_ms if extremum is not None else None
+                    location.sim_time_ms if location is not None else None
                 )
         return values
 
@@ -93,6 +100,8 @@ class NumericAccumulator:
             return self.mean
         if aggregation == "std":
             return sqrt(max(0.0, self.m2 / self.count))
+        if aggregation == "last":
+            return self.latest.value if self.latest is not None else None
         raise AssertionError(f"Unsupported aggregation: {aggregation}")
 
 

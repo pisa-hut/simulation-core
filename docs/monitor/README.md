@@ -437,7 +437,7 @@ Table recorders write their own CSV streams. They are for variable-cardinality d
 | `agent_geometry` | Agent shape and dimensions from observations; defaults to one row per agent per concrete run. |
 | `collision_events` | One row per matching collision event. |
 | `control_commands` | One row per logged AV control command. |
-| `scenario_events` | Generic scenario event timeline for start, collision, stop, and end events. |
+| `scenario_events` | Generic timeline for start, collision, configured spatial, stop, and end events. |
 
 Actor selectors should use semantic identity rather than runtime IDs. Pair recorders and conditions
 accept `actor_a`/`actor_b` mappings such as `{role: ego}` and
@@ -449,6 +449,57 @@ configuration values.
 kinematic reference point. Geometry is written once for every actor, including actors first seen
 after reset.
 
+### Spatial Scenario Events
+
+`scenario_events` accepts named `spatial_events` that observe actor kinematic reference points
+without stopping the scenario. `actors` may be `all`, `ego`, an actor selector, or a list of
+selectors. Point regions accept the same `WorldPosition` and `LanePosition` formats as
+`reach_target_position`; their radius defaults to `1.0` metre. Axis-aligned infinite lines support
+crossing and proximity modes:
+
+```yaml
+- type: scenario_events
+  name: scenario_events
+  output: scenario_events.csv
+  spatial_events:
+    - name: ego_enters_goal_region
+      actors: {role: ego}
+      type: point
+      position: {type: WorldPosition, x: 82.36, y: -59.56}
+      radius_m: 1.0
+      transitions: [enter, exit]
+
+    - name: all_cross_y_6
+      actors: all
+      type: line
+      axis: y
+      value: 6.0
+      mode: cross
+      direction: negative_to_positive
+
+    - name: cutin_near_x_20
+      actors: {entity_name: CutInVehicle}
+      type: line
+      axis: x
+      value: 20.0
+      mode: near
+      tolerance_m: 0.5
+```
+
+Point and line-near rules emit both enter and exit events by default. A first observation already
+inside emits enter with unknown direction. Consecutive actor positions are also checked as a line
+segment, so a complete pass through a small region between logged frames emits ordered enter and
+exit rows at the detecting frame time. Line crossing direction is
+`any`, `negative_to_positive`, or `positive_to_negative`, where the sign refers to
+`coordinate - value`.
+
+Spatial rows use `point_enter`, `point_exit`, `line_cross`, `line_near_enter`, or
+`line_near_exit` as `event_type`. They identify the configured rule through `event_name` and the
+actor through runner ID, simulator tracking ID, entity name, and ego flag. The observed position
+is stored in `x/y/z`; movement direction, previous/current positions, geometry, line sides, and
+the estimated boundary point are preserved in `details_json`. Spatial events do not affect stop
+conditions or test outcomes.
+
 ### Summary Recorders
 
 Summary recorders update during the scenario and write one merged row at finalize.
@@ -459,7 +510,7 @@ Summary recorders update during the scenario and write one merged row at finaliz
 | `collision` | `collision` |
 | `min_ttc` | `min_ttc_s` |
 | `max_speed` | `max_speed_mps` |
-| `numeric_summary` | Configurable `min`, `max`, `mean`, `std`, `count`, and optional extremum locations |
+| `numeric_summary` | Configurable `min`, `max`, `mean`, `std`, `last`, `count`, and optional value locations |
 
 `basic_summary` is included by default as `run.*` unless `include_basic: false`.
 The `collision` recorder accepts optional semantic `actor_a` and `actor_b` filters.
@@ -514,6 +565,15 @@ logging:
           actor_b: {entity_name: CutInVehicle}
           lateral_threshold_m: 2.0
         aggregations: [max]
+
+      - type: numeric_summary
+        name: cutin_final_speed
+        source:
+          type: kinematic
+          actor: {entity_name: CutInVehicle}
+          field: speed
+        aggregations: [last]
+        include_extrema_location: true
 ```
 
 Available sources:
@@ -527,12 +587,16 @@ Available sources:
 
 `acc` is accepted as an alias for the canonical `acceleration` field. Available
 transforms are `negate`, `abs`, and `positive_part`; they run in configured
-order. Available aggregations are `min`, `max`, `mean`, and population standard
-deviation `std`. Every recorder also outputs `count`.
+order. Available aggregations are `min`, `max`, `mean`, population standard
+deviation `std`, and `last`. Every recorder also outputs `count`.
 
-When `include_extrema_location: true`, selected `min` and `max` aggregations add
+`last` retains the last finite value produced by its source. If an actor disappears before the
+scenario ends, this is its last observed valid value rather than an empty result.
+
+When `include_extrema_location: true`, selected `min`, `max`, and `last` aggregations add
 `<aggregation>_step_index` and `<aggregation>_sim_time_ms`. Ties retain the first
-location. Missing actors, unavailable metric results, nulls, NaN, and infinity
+location for extrema; `last` always replaces its location with the newest valid sample.
+Missing actors, unavailable metric results, nulls, NaN, and infinity
 are skipped. With no valid samples, `count` is zero and other fields are empty.
 
 ## Built-in Metrics

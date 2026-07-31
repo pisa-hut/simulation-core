@@ -130,6 +130,12 @@ class SimulationEngine:
         self.overwrite = bool(runtime_spec.get("overwrite", False))
         self.max_concrete_retries = int(runtime_spec.get("max_concrete_retries", 3))
         self._speedup_ratio = runtime_spec.get("speedup_ratio", 0)
+        # Optional recording-only post-terminal ticks.  The monitor still
+        # records the original terminal condition immediately; these ticks
+        # merely keep the simulator/camera alive long enough to show contact.
+        self._post_terminal_ticks = max(
+            0, int(round(float(runtime_spec.get("post_terminal_seconds", 0.0)) / float(runtime_spec.get("dt", 0.05))))
+        )
         value = runtime_spec.get("permutation")
         self._permutation = int(value) if value is not None else None
         if self._permutation is not None and self._permutation < 1:
@@ -576,6 +582,25 @@ class SimulationEngine:
                             wall_start + sim_time_ns / self._speedup_ratio / 1e9 - time.monotonic(),
                         )
                     )
+
+            if self._post_terminal_ticks > 0 and stop_reason:
+                for _ in range(self._post_terminal_ticks):
+                    sim_time_ns += dt_ns
+                    runtime_frame = self.sim.step(ctrl_for_sim, sim_time_ns)
+                    if callable(prepare_frame):
+                        runtime_frame = prepare_frame(runtime_frame)
+                        observation = self.monitor.actor_registry.prepare_observation(
+                            runtime_frame,
+                            identity_visibility=getattr(self, "_observation_identity", "none"),
+                            observation_order=getattr(self, "_observation_order", "stable"),
+                            shuffle_key=str(sample_id or output_related),
+                        )
+                    else:
+                        observation = getattr(runtime_frame, "objects", None) or []
+                    ctrl_for_sim = self.av.step(observation, sim_time_ns)
+                    # Do not re-evaluate stop conditions, but retain the final
+                    # frames in the monitor/camera stream.
+                    self.monitor.update(sim_time_ns, runtime_frame, ctrl_for_sim)
 
             self.monitor.finalize(
                 status="finished",

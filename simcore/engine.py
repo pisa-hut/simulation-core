@@ -23,6 +23,12 @@ from simcore.execution_manifest import (
     validate_existing_manifest,
     write_execution_manifest,
 )
+from simcore.instrumentation import (
+    ExecutionProfiler,
+    ExecutionTimingIdentity,
+    TimingInstrumentationConfig,
+    create_execution_profiler,
+)
 from simcore.monitor import Monitor
 from simcore.sampler import Sample, SampleResult, create_sampler, load_parameter_space
 from simcore.sampler.loader import load_sampler_spec, resolve_sampler_source
@@ -101,6 +107,8 @@ class SimulationEngine:
         spec: dict[str, Any],
         progress_callback: Callable[[ProgressUpdate], None] | None = None,
         runner_spec_path: str | Path | None = None,
+        *,
+        instrumentation_clock_ns: Callable[[], int] | None = None,
     ):
         self.spec = spec
         self.runner_spec_path = (
@@ -109,6 +117,10 @@ class SimulationEngine:
         # Best-effort, transport-agnostic hook: simcore emits ProgressUpdate
         # snapshots; the caller decides what to do with them. None = disabled.
         self._progress_callback = progress_callback
+        self._instrumentation_clock_ns = instrumentation_clock_ns
+        self._instrumentation_config = TimingInstrumentationConfig.from_spec(
+            spec.get("instrumentation", {})
+        )
         # How many concrete outcomes have already been handed to the
         # callback, so each is emitted exactly once as it finalises.
         self._emitted_outcomes = 0
@@ -175,6 +187,9 @@ class SimulationEngine:
                 sim_spec=sim_spec,
                 av_spec=av_spec,
                 monitor_spec=monitor_spec,
+            )
+            self._execution_id = str(
+                load_execution_manifest(self._execution_manifest_path).get("execution_id", "")
             )
         except Exception as exc:
             logger.exception("Failed to prepare scenario inputs or execution manifest.")
@@ -489,102 +504,193 @@ class SimulationEngine:
         """
         Run a single concrete scenario with the given parameters.
         """
-
+        effective_sample_id = sample_id or _sample_id_from_output(output_related)
+        parameter_hash = _parameter_hash(params)
+        attempt = self._next_summary_attempt(output_related)
+        profiler = create_execution_profiler(
+            getattr(self, "_instrumentation_config", TimingInstrumentationConfig()),
+            output_base=self.output_base,
+            identity=ExecutionTimingIdentity(
+                execution_id=getattr(self, "_execution_id", ""),
+                concrete_key=output_related,
+                sample_id=effective_sample_id,
+                attempt=attempt,
+                parameter_hash=parameter_hash,
+            ),
+            clock_ns=getattr(self, "_instrumentation_clock_ns", None),
+        )
+        profiler.start_episode()
         stop_reason = ""
+        profiler_status = "error"
+        profiler_incomplete = True
+        profiler_error: BaseException | None = None
         try:
             logger.debug("Resetting monitor...")
-            self._reset_monitor(
-                output_related,
-                params=params,
-                overwrite_summary=self.overwrite,
-                sample_id=sample_id or _sample_id_from_output(output_related),
-                attempt=self._next_summary_attempt(output_related),
-                parameter_hash=_parameter_hash(params),
-            )
-            if self.monitor.should_stop(check_external_quit=False):
+            with profiler.lifecycle_phase("monitor_reset"):
+                self._reset_monitor(
+                    output_related,
+                    params=params,
+                    overwrite_summary=self.overwrite,
+                    sample_id=effective_sample_id,
+                    attempt=attempt,
+                    parameter_hash=parameter_hash,
+                )
+            with profiler.lifecycle_phase("pre_reset_condition_check"):
+                evaluate_stop_condition = getattr(
+                    self.monitor, "evaluate_stop_condition", None
+                )
+                if callable(evaluate_stop_condition):
+                    pre_reset_stop = evaluate_stop_condition()
+                else:
+                    pre_reset_stop = self.monitor.should_stop(check_external_quit=False)
+            if pre_reset_stop:
                 stop_reason = self.monitor.stop_reason or "monitor_stop"
                 logger.info(f"Monitor requested to stop before simulator reset ({stop_reason})")
-                self.monitor.finalize(
+                self._finalize_monitor_with_timing(
+                    profiler,
                     status="finished",
                     reason=stop_reason,
                 )
+                profiler_status = "finished"
+                profiler_incomplete = False
                 return
 
             logger.debug("Resetting simulator...")
-            runtime_frame = self.sim.reset(
-                output_related,
-                sps,
-                sim_params if sim_params is not None else params,
-            )
-            prepare_frame = getattr(self.monitor, "prepare_runtime_frame", None)
-            if callable(prepare_frame):
-                runtime_frame = prepare_frame(runtime_frame)
-                observation = self.monitor.actor_registry.prepare_observation(
-                    runtime_frame,
-                    identity_visibility=getattr(self, "_observation_identity", "none"),
-                    observation_order=getattr(self, "_observation_order", "stable"),
-                    shuffle_key=str(sample_id or output_related),
+            with profiler.lifecycle_phase("sim_reset_rpc"):
+                runtime_frame = self.sim.reset(
+                    output_related,
+                    sps,
+                    sim_params if sim_params is not None else params,
                 )
-            else:  # Lightweight test doubles predating the v2 frame contract.
-                observation = getattr(runtime_frame, "objects", None) or []
+            prepare_frame = getattr(self.monitor, "prepare_runtime_frame", None)
+            with profiler.lifecycle_phase("initial_frame_normalize"):
+                if callable(prepare_frame):
+                    runtime_frame = prepare_frame(runtime_frame)
+            with profiler.lifecycle_phase("initial_observation_prepare"):
+                if callable(prepare_frame):
+                    observation = self.monitor.actor_registry.prepare_observation(
+                        runtime_frame,
+                        identity_visibility=getattr(self, "_observation_identity", "none"),
+                        observation_order=getattr(self, "_observation_order", "stable"),
+                        shuffle_key=str(effective_sample_id),
+                    )
+                else:  # Lightweight test doubles predating the v2 frame contract.
+                    observation = getattr(runtime_frame, "objects", None) or []
 
             logger.debug("Resetting AV...")
-            ctrl_for_sim = self.av.reset(output_related, sps, observation)
+            with profiler.lifecycle_phase("av_reset_rpc"):
+                ctrl_for_sim = self.av.reset(output_related, sps, observation)
 
             dt_s = self._dt_s
             dt_ns = int(dt_s * 1e9)
 
             sim_time_ns = 0  # Simulation time in nanoseconds
-            self.monitor.update(sim_time_ns, runtime_frame, ctrl_for_sim)
-
-            wall_start = time.monotonic()
-            while True:
-                if self.monitor.should_stop():
-                    stop_reason = self.monitor.stop_reason or "monitor_stop"
-                    logger.info(f"Monitor requested to stop ({stop_reason})")
-                    break
-
-                sim_time_ns += dt_ns
-                runtime_frame = self.sim.step(ctrl_for_sim, sim_time_ns)
-                if callable(prepare_frame):
-                    runtime_frame = prepare_frame(runtime_frame)
-                    observation = self.monitor.actor_registry.prepare_observation(
-                        runtime_frame,
-                        identity_visibility=getattr(self, "_observation_identity", "none"),
-                        observation_order=getattr(self, "_observation_order", "stable"),
-                        shuffle_key=str(sample_id or output_related),
-                    )
-                else:
-                    observation = getattr(runtime_frame, "objects", None) or []
-                ctrl_for_sim = self.av.step(observation, sim_time_ns)
+            with profiler.lifecycle_phase("initial_monitor_update"):
                 self.monitor.update(sim_time_ns, runtime_frame, ctrl_for_sim)
 
-                cur_time_s = time.monotonic()
-                time_use_s = cur_time_s - wall_start
-
-                if self._speedup_ratio > 0:
-                    print(
-                        f"sim_time = {sim_time_ns / 1e9:.2f} s, time use = {time_use_s:.2f} s",
-                        end="\r",
+            wall_start = time.monotonic()
+            loop_index = 0
+            with profiler.lifecycle_phase("closed_loop_total"):
+                while True:
+                    iteration = profiler.start_iteration(
+                        loop_index=loop_index,
+                        step_index=None,
+                        sim_time_ns=sim_time_ns,
                     )
+                    terminal_check = False
+                    transition_completed = False
+                    target_step_index: int | None = None
+                    try:
+                        with iteration.phase("condition_evaluate"):
+                            evaluate_stop_condition = getattr(
+                                self.monitor, "evaluate_stop_condition", None
+                            )
+                            split_stop_check = callable(evaluate_stop_condition)
+                            should_stop = (
+                                evaluate_stop_condition()
+                                if split_stop_check
+                                else self.monitor.should_stop()
+                            )
+                        if split_stop_check and not should_stop:
+                            with iteration.phase("av_should_quit_rpc"):
+                                should_stop = self.monitor.check_av_should_quit()
+                        if split_stop_check and not should_stop:
+                            with iteration.phase("sim_should_quit_rpc"):
+                                should_stop = self.monitor.check_sim_should_quit()
+                        if should_stop:
+                            terminal_check = True
+                            stop_reason = self.monitor.stop_reason or "monitor_stop"
+                            logger.info(f"Monitor requested to stop ({stop_reason})")
+                            break
 
-                ### sleep to sync with real time if we're running faster than real time
-                if self._speedup_ratio > 0:
-                    time.sleep(
-                        max(
-                            0,
-                            wall_start + sim_time_ns / self._speedup_ratio / 1e9 - time.monotonic(),
+                        target_step_index = int(getattr(self.monitor, "step_index", loop_index + 1))
+                        sim_time_ns += dt_ns
+                        with iteration.phase("sim_step_rpc"):
+                            runtime_frame = self.sim.step(ctrl_for_sim, sim_time_ns)
+                        with iteration.phase("frame_normalize"):
+                            if callable(prepare_frame):
+                                runtime_frame = prepare_frame(runtime_frame)
+                        with iteration.phase("observation_prepare"):
+                            if callable(prepare_frame):
+                                observation = self.monitor.actor_registry.prepare_observation(
+                                    runtime_frame,
+                                    identity_visibility=getattr(
+                                        self, "_observation_identity", "none"
+                                    ),
+                                    observation_order=getattr(
+                                        self, "_observation_order", "stable"
+                                    ),
+                                    shuffle_key=str(effective_sample_id),
+                                )
+                            else:
+                                observation = getattr(runtime_frame, "objects", None) or []
+                        with iteration.phase("av_step_rpc"):
+                            ctrl_for_sim = self.av.step(observation, sim_time_ns)
+                        with iteration.phase("monitor_update"):
+                            self.monitor.update(sim_time_ns, runtime_frame, ctrl_for_sim)
+                        transition_completed = True
+
+                        cur_time_s = time.monotonic()
+                        time_use_s = cur_time_s - wall_start
+
+                        if self._speedup_ratio > 0:
+                            print(
+                                f"sim_time = {sim_time_ns / 1e9:.2f} s, time use = {time_use_s:.2f} s",
+                                end="\r",
+                            )
+
+                        # Sleep to sync with real time if we're running faster than real time.
+                        if self._speedup_ratio > 0:
+                            time.sleep(
+                                max(
+                                    0,
+                                    wall_start
+                                    + sim_time_ns / self._speedup_ratio / 1e9
+                                    - time.monotonic(),
+                                )
+                            )
+                    finally:
+                        iteration.finish(
+                            terminal_check=terminal_check,
+                            transition_completed=transition_completed,
+                            step_index=target_step_index,
+                            sim_time_ns=sim_time_ns,
                         )
-                    )
+                    loop_index += 1
 
-            self.monitor.finalize(
+            self._finalize_monitor_with_timing(
+                profiler,
                 status="finished",
                 reason=stop_reason or "completed",
             )
+            profiler_status = "finished"
+            profiler_incomplete = False
             wall_elapsed_s = time.monotonic() - wall_start
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as exc:
+            profiler_error = exc
             try:
-                self.monitor.finalize(
+                self._finalize_monitor_with_timing(
+                    profiler,
                     status="error",
                     reason="KeyboardInterrupt: interrupted by user",
                 )
@@ -592,6 +698,7 @@ class SimulationEngine:
                 logger.exception("monitor.finalize() failed after keyboard interrupt")
             raise
         except ScenarioExecutionError as exc:
+            profiler_error = exc
             reason = str(exc)
             status = "error"
             if exc.skip_concrete:
@@ -599,8 +706,10 @@ class SimulationEngine:
                 reason = f"dont_retry: {reason}"
             if exc.hint == RetryHint.RETRY:
                 reason = f"retry: {reason}"
+            profiler_status = status
             try:
-                self.monitor.finalize(
+                self._finalize_monitor_with_timing(
+                    profiler,
                     status=status,
                     reason=reason,
                 )
@@ -609,20 +718,43 @@ class SimulationEngine:
                 logger.exception("monitor.finalize() failed after scenario error")
             raise
         except Exception as exc:
+            profiler_error = exc
             try:
-                self.monitor.finalize(
+                self._finalize_monitor_with_timing(
+                    profiler,
                     status="error",
                     reason=f"{type(exc).__name__}: {exc}",
                 )
             except Exception:
                 logger.exception("monitor.finalize() failed after scenario error")
             raise
+        finally:
+            try:
+                profiler.finish_episode(
+                    status=profiler_status,
+                    incomplete=profiler_incomplete,
+                    total_steps=int(getattr(self.monitor, "step_index", 0)),
+                    error=profiler_error,
+                    error_phase=getattr(profiler, "failed_phase", None),
+                )
+            except Exception:
+                logger.exception("execution profiler finalization failed")
+            try:
+                profiler.write_artifacts()
+            except Exception:
+                logger.exception("execution profiler artifact write failed")
 
         completed_sim_time_s = self.monitor.final_sim_time_ns / 1e9
         achieved_speedup = completed_sim_time_s / wall_elapsed_s if wall_elapsed_s > 0 else 0.0
         logger.info(
             f"Completed {completed_sim_time_s:.2f} seconds scenario, using {wall_elapsed_s:.2f} sec, speedup: {achieved_speedup:.2f}x"
         )
+
+    def _finalize_monitor_with_timing(
+        self, profiler: ExecutionProfiler, *, status: str, reason: str
+    ) -> None:
+        with profiler.lifecycle_phase("monitor_finalize"):
+            self.monitor.finalize(status=status, reason=reason)
 
     def close(self, result: ExecResult | None = None):
         if self.monitor is not None:
@@ -866,8 +998,14 @@ class SimulationEngine:
         if self._execution_manifest_path.exists():
             existing = load_execution_manifest(self._execution_manifest_path)
             validate_existing_manifest(existing, expected)
+            changed = False
             if existing.get("ego_goal") is None and expected.get("ego_goal") is not None:
                 existing["ego_goal"] = expected["ego_goal"]
+                changed = True
+            if existing.get("instrumentation") != expected.get("instrumentation"):
+                existing["instrumentation"] = expected["instrumentation"]
+                changed = True
+            if changed:
                 write_execution_manifest(self._execution_manifest_path, existing)
             return
         write_execution_manifest(self._execution_manifest_path, expected)

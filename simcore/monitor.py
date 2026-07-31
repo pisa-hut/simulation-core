@@ -268,6 +268,15 @@ class Monitor:
         return runtime_frame
 
     def should_stop(self, check_external_quit: bool = True) -> bool:
+        if self.evaluate_stop_condition():
+            return True
+        if not check_external_quit:
+            return False
+        if self.check_av_should_quit():
+            return True
+        return self.check_sim_should_quit()
+
+    def evaluate_stop_condition(self) -> bool:
         self.condition_context["current_sim_time_ns"] = int(self.final_sim_time_ns)
         if self.root:
             result = self.root.evaluate()
@@ -281,9 +290,9 @@ class Monitor:
                     self.stop_reason,
                 )
                 return True
-        if not check_external_quit:
-            return False
+        return False
 
+    def check_av_should_quit(self) -> bool:
         av_should_quit = self.av.should_quit()
         if av_should_quit:
             self.stop_condition_name = "av_should_quit"
@@ -293,6 +302,9 @@ class Monitor:
                 getattr(av_should_quit, "message", ""),
             )
             return True
+        return False
+
+    def check_sim_should_quit(self) -> bool:
         sim_should_quit = self.sim.should_quit()
         if sim_should_quit:
             self.stop_condition_name = "sim_should_quit"

@@ -15,11 +15,75 @@ A runner spec has these top-level sections:
   "map": {},
   "scenario": {},
   "sampler": {},
-  "monitor": {}
+  "monitor": {},
+  "instrumentation": {}
 }
 ```
 
 `sampler` is optional. An empty sampler means the engine runs one concrete scenario.
+`instrumentation` is optional and disabled by default.
+
+## Execution Instrumentation
+
+Execution instrumentation measures wall-clock costs without changing simulator/AV RPCs,
+observations, controls, stop-condition evaluation, or stepping semantics. It is separate from
+Monitor logging and is configured directly in the runner spec:
+
+```json
+{
+  "instrumentation": {
+    "enabled": true,
+    "timing": {
+      "record_steps": true,
+      "output_dir": "timing",
+      "step_output": "step_timing.csv",
+      "summary_output": "phase_summary.json"
+    }
+  }
+}
+```
+
+All paths are relative to each concrete output directory. When enabled, the default artifacts are:
+
+```text
+<concrete_output>/timing/step_timing.csv
+<concrete_output>/timing/phase_summary.json
+```
+
+`record_steps: false` omits the CSV but still retains iteration measurements in memory until the
+episode ends and writes aggregate statistics. No timing files are opened, written, or flushed in
+the closed loop.
+
+The lifecycle summary measures `monitor_reset`, `pre_reset_condition_check`, `sim_reset_rpc`,
+initial frame normalization and observation preparation, `av_reset_rpc`, the initial Monitor
+update, the closed loop, Monitor finalization, and the total episode. Artifact writing is timed
+after `episode_total` and is therefore not part of execution time.
+
+Each loop iteration separately measures condition evaluation, AV/Simulator `ShouldQuit`, simulator
+step, frame normalization, AV observation preparation, AV step, and Monitor update. The total is
+conserved as:
+
+```text
+loop_iteration_total_ns = sum(executed exclusive phases) + unattributed_ns
+```
+
+`unattributed_ns` includes Engine/profiler bookkeeping, console output, and configured real-time
+pacing. Short-circuited phases are empty rather than reported as measured zeroes. The final
+terminal check is emitted with `terminal_check=true` and an empty `step_index`; it does not count as
+a simulator transition. Because Monitor records the reset frame at step 0, a complete execution
+satisfies `transition_count = run.total_steps - 1`.
+
+Timing uses `time.perf_counter_ns()`. Durations are stored as integer nanoseconds, but nanosecond
+representation and clock resolution do not imply nanosecond accuracy. Clock reads and profiler
+bookkeeping affect measurements and are not subtracted. The summary's artifact-write value covers
+the primary CSV/JSON emission; the final atomic JSON rewrite needed to embed that value cannot
+causally include itself and is marked as excluded.
+
+On simulator/AV errors, Monitor-finalization errors, or `KeyboardInterrupt`, the runner still tries
+to write a summary with `incomplete: true`, the failed phase, and error metadata. Instrumentation
+write failures are logged and never replace the original execution result or exception. Fixed
+artifact paths contain the latest attempt; `attempt` and `parameter_hash` identify it, while the
+existing Monitor result history remains unchanged.
 
 ## Runtime
 
@@ -84,6 +148,10 @@ The output root contains `execution_manifest.yaml`. Restart compatibility requir
 schema, simulation `dt`, sampler seed, scenario title, sampler permutation, sampler name, and AV
 observation identity/order policy. `runtime.overwrite`, `max_concrete_retries`, and `task.job_id`
 may change between attempts.
+
+The manifest also records the effective instrumentation policy, timing schema version, clock, and
+per-concrete output path templates. Instrumentation is observational and is not a restart
+compatibility key; legacy schema-v1 manifests are backfilled with the current policy.
 
 Resolved input paths are provenance only. Scenario, simulator/AV/sampler/monitor configuration,
 sampler source, stop conditions, and map inputs are compared by SHA-256 content, so the same input
@@ -184,7 +252,9 @@ For each concrete scenario, `SimulationEngine.run_concrete()` does:
 4. `av.reset(output_related, sps, raw_obs)`
 5. `monitor.update(0, runtime_frame, ctrl_for_sim)` records the reset frame at `t=0`.
 6. Loop:
-   - `monitor.should_stop()`
+   - Monitor condition evaluation
+   - AV `ShouldQuit`
+   - Simulator `ShouldQuit`
    - `sim.step(ctrl_for_sim, sim_time_ns)`
    - `av.step(raw_obs, sim_time_ns)`
    - `monitor.update(sim_time_ns, runtime_frame, ctrl_for_sim)`

@@ -78,6 +78,57 @@ def test_execution_manifest_contains_execution_provenance(tmp_path: Path) -> Non
     assert manifest["actors"][0]["role"] == "ego"
     assert manifest["ego_goal"] == ego_goal
     assert manifest["components"] == {"simulator": None, "av": None}
+    assert manifest["instrumentation"]["enabled"] is False
+    assert manifest["instrumentation"]["timing"]["schema_version"] == 1
+    assert manifest["instrumentation"]["timing"]["clock"] == "time.perf_counter_ns"
+
+
+def test_execution_manifest_records_effective_instrumentation_config(tmp_path: Path) -> None:
+    manifest = build_execution_manifest(
+        {
+            "runtime": {"dt": 0.05},
+            "scenario": {"title": "case"},
+            "instrumentation": {
+                "enabled": True,
+                "timing": {
+                    "record_steps": False,
+                    "output_dir": "profiles/timing",
+                    "step_output": "steps.csv",
+                    "summary_output": "summary.json",
+                },
+            },
+        },
+        output_base=tmp_path / "outputs",
+        resolved_inputs={},
+    )
+
+    assert manifest["instrumentation"] == {
+        "enabled": True,
+        "timing": {
+            "schema_version": 1,
+            "clock": "time.perf_counter_ns",
+            "unit": "nanoseconds",
+            "record_steps": False,
+            "output_dir": "profiles/timing",
+            "step_output": "<concrete_output>/profiles/timing/steps.csv",
+            "summary_output": "<concrete_output>/profiles/timing/summary.json",
+        },
+    }
+
+
+def test_instrumentation_policy_is_not_a_resume_compatibility_key() -> None:
+    common = {
+        "schema_version": 1,
+        "dt": 0.1,
+        "seed": None,
+        "scenario_name": "case",
+        "resolved_inputs": {},
+        "execution": {},
+    }
+    existing = {**common, "instrumentation": {"enabled": False}}
+    expected = {**common, "instrumentation": {"enabled": True}}
+
+    validate_existing_manifest(existing, expected)
 
 
 def test_record_component_identity_preserves_manifest(tmp_path: Path) -> None:

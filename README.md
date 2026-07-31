@@ -8,6 +8,7 @@ The codebase is intentionally split by responsibility:
 - `SimWrapper` and `AVWrapper` own simulator/AV gRPC communication.
 - `sampler` owns concrete parameter generation.
 - `Monitor` owns stop-condition evaluation and logging.
+- `ExecutionProfiler` observes Engine lifecycle and RPC wall-clock costs when explicitly enabled.
 - `metrics` contains shared calculations used by both conditions and recorders.
 
 ## Requirements
@@ -58,6 +59,7 @@ simcore/engine.py               # SimulationEngine lifecycle
 simcore/sim_wrapper.py          # Simulator gRPC wrapper
 simcore/av_wrapper.py           # AV gRPC wrapper
 simcore/monitor.py              # Stop condition + logging coordinator
+simcore/instrumentation.py      # Optional execution timing profiler and artifacts
 simcore/conditions/             # Stop condition tree and condition implementations
 simcore/monitoring/             # Frame/table/summary logging infrastructure
 simcore/metrics/                # Shared domain metrics used by conditions and recorders

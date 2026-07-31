@@ -1656,6 +1656,27 @@ logging:
     assert sim.calls == 0
 
 
+def test_monitor_exposes_separate_stop_checks_without_changing_order(tmp_path: Path) -> None:
+    av = FakeShouldQuitEndpoint(should_quit=False)
+    sim = FakeShouldQuitEndpoint(should_quit=True, message="simulation complete")
+    monitor = Monitor(
+        log_file=str(tmp_path / "outputs" / "monitor_log.csv"),
+        av=av,
+        sim=sim,
+    )
+    monitor.reset("case_1")
+
+    assert monitor.evaluate_stop_condition() is False
+    assert av.calls == 0
+    assert sim.calls == 0
+    assert monitor.check_av_should_quit() is False
+    assert av.calls == 1
+    assert sim.calls == 0
+    assert monitor.check_sim_should_quit() is True
+    assert sim.calls == 1
+    assert monitor.stop_reason == "Simulator requested to stop: simulation complete"
+
+
 def test_monitor_stop_reason_includes_sim_should_quit_message(tmp_path: Path) -> None:
     config_path = write_config(
         tmp_path,

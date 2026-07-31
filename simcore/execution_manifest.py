@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from simcore.execution import ExecResult
+from simcore.instrumentation import TimingInstrumentationConfig
 
 SCHEMA_VERSION = 1
 INCOMPATIBLE_FIELDS = (
@@ -61,6 +62,7 @@ def build_execution_manifest(
     simulator_spec = spec.get("simulator", {}) or {}
     av_spec = spec.get("av", {}) or {}
     map_spec = spec.get("map", {}) or {}
+    instrumentation = TimingInstrumentationConfig.from_spec(spec.get("instrumentation", {}))
 
     resolved = dict(resolved_inputs)
     resolved.setdefault("runner_spec", runner_spec_path)
@@ -112,6 +114,7 @@ def build_execution_manifest(
             "simulator": None,
             "av": None,
         },
+        "instrumentation": instrumentation.manifest_entry(),
         "summary": {
             "finished": 0,
             "failed": 0,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from simcore.utils.position import Position, PositionFactory
+from simcore.utils.position import Position, PositionFactory, WorldPosition
 
 
 class PositionParser:
@@ -87,13 +87,27 @@ class PositionParser:
             p = float(raw_position.get("p", 0.0))
             r = float(raw_position.get("r", 0.0))
 
-        return self._position_factory.from_world(
+        position = self._position_factory.from_world(
             x=x,
             y=y,
             z=z,
             h=h,
             p=p,
             r=r,
+        )
+        # The factory queries RMLib for lane metadata, but RMLib's world fields
+        # are float32. Keep the input values as the AV-facing WorldPosition.
+        return Position(
+            lane=position.lane,
+            world=WorldPosition(
+                x=x,
+                y=y,
+                z=z,
+                h=h,
+                p=p,
+                r=r,
+                h_relative=position.world.h_relative,
+            ),
         )
 
     @staticmethod

@@ -323,21 +323,35 @@ class PositionFactory:
             if ret != 0:
                 raise RuntimeError(f"RM_SetWorldPosition failed ret={ret}")
 
-            pos = self._make_snapshot_from_handle(handle)
+            snapshot = self._make_snapshot_from_handle(handle)
             logger.debug(
                 "Position snapshot from world: x=%.3f y=%.3f z=%.3f h=%.3f p=%.3f r=%.3f -> road=%d lane=%d s=%.3f offset=%.3f",
                 x,
                 y,
                 z,
-                pos.h,
-                pos.p,
-                pos.r,
-                pos.road_id,
-                pos.lane_id,
-                pos.s,
-                pos.offset,
+                h,
+                p,
+                r,
+                snapshot.road_id,
+                snapshot.lane_id,
+                snapshot.s,
+                snapshot.offset,
             )
-            return pos
+            # RM_PositionData stores world coordinates as c_float. Keep the
+            # caller-provided world values for the WorldPosition contract and
+            # use RMLib only for the derived lane metadata.
+            return Position(
+                lane=snapshot.lane,
+                world=WorldPosition(
+                    x=x,
+                    y=y,
+                    z=z,
+                    h=h,
+                    p=p,
+                    r=r,
+                    h_relative=snapshot.world.h_relative,
+                ),
+            )
         finally:
             self._rm.RM_DeletePosition(handle)
             logger.debug("RM_DeletePosition(%d)", handle)

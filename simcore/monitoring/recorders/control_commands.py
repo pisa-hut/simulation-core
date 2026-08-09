@@ -39,17 +39,33 @@ ALIASES = {
 
 
 class ControlCommandsRecorder(Recorder):
+    def __init__(self, config: dict):
+        super().__init__(config)
+        selected = config.get("fields", FIELDS)
+        if not isinstance(selected, (list, tuple)):
+            raise ValueError(f"Recorder {self.name!r} config 'fields' must be a list")
+        unknown = sorted(set(selected) - set(FIELDS))
+        if unknown:
+            raise ValueError(f"Unknown field(s) for recorder {self.name!r}: {', '.join(unknown)}")
+        self._fields = tuple(str(field) for field in selected)
+        payload_precision = config.get("payload_float_precision")
+        self._payload_float_precision = (
+            None if payload_precision is None else max(0, int(payload_precision))
+        )
+
     def streams(self) -> list[LogStream]:
         return [
             LogStream(
                 name=self.name,
                 filename=self.output,
-                fields=FIELDS,
+                fields=self._fields,
             )
         ]
 
     def record(self, sample: MonitorSample) -> list[LogRow]:
         mode, payload = control_parts(sample.control)
+        if self._payload_float_precision is not None:
+            payload = _round_floats(payload, self._payload_float_precision)
         row = {
             "step_index": sample.step_index,
             "sim_time_ms": sample.sim_time_ms,
@@ -67,7 +83,12 @@ class ControlCommandsRecorder(Recorder):
                 payload,
                 ALIASES.get(field, (field,)),
             )
-        return [LogRow(stream=self.name, row=row)]
+        return [
+            LogRow(
+                stream=self.name,
+                row={field: row.get(field) for field in self._fields},
+            )
+        ]
 
 
 def control_parts(control: Any) -> tuple[str, dict[str, Any]]:
@@ -101,3 +122,13 @@ def first_finite(
         if math.isfinite(value):
             return value
     return None
+
+
+def _round_floats(value: Any, precision: int) -> Any:
+    if isinstance(value, float):
+        return round(value, precision)
+    if isinstance(value, dict):
+        return {key: _round_floats(item, precision) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_round_floats(item, precision) for item in value]
+    return value

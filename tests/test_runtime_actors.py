@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from pisa_api import runtime_frame_pb2
 
 from simcore.conditions import ConditionCode
 from simcore.conditions.custom_conditions.collision import CollisionCondition
@@ -38,6 +39,71 @@ def frame(*, agents, time_ns: int = 0, ego_id: int = 900):
         collision=[],
         extras={},
     )
+
+
+def protobuf_frame(*, steering=...) -> runtime_frame_pb2.RuntimeFrame:
+    runtime_frame = runtime_frame_pb2.RuntimeFrame(sim_time_ns=300)
+    runtime_frame.ego.tracking_id = 900
+    runtime_frame.ego.object.entity_name = "EgoVehicle"
+    runtime_frame.ego.object.state.kinematic.time_ns = 100
+    runtime_frame.agents[91].entity_name = "AlphaVehicle"
+    runtime_frame.agents[91].state.kinematic.time_ns = 150
+    runtime_frame.agents[44].entity_name = "CutInVehicle"
+    runtime_frame.agents[44].state.kinematic.time_ns = 200
+    if steering is not ...:
+        runtime_frame.ego.object.state.kinematic.steering_tire_angle = steering
+        runtime_frame.agents[44].state.kinematic.steering_tire_angle = -steering
+    return runtime_frame
+
+
+def prepare_protobuf_frame(*, steering=...):
+    registry = EpisodeActorRegistry()
+    normalized = registry.normalize(protobuf_frame(steering=steering))
+    prepared = registry.prepare_observation(
+        normalized,
+        identity_visibility="full",
+        observation_order="stable",
+        shuffle_key="case-1",
+    )
+    return normalized, prepared
+
+
+def test_nonzero_steering_presence_survives_normalization_and_preparation() -> None:
+    _, prepared = prepare_protobuf_frame(steering=0.25)
+
+    assert prepared.ego.kinematic.HasField("steering_tire_angle")
+    assert prepared.ego.kinematic.steering_tire_angle == 0.25
+
+
+def test_explicit_zero_steering_presence_survives_normalization_and_preparation() -> None:
+    _, prepared = prepare_protobuf_frame(steering=0.0)
+
+    assert prepared.ego.kinematic.HasField("steering_tire_angle")
+    assert prepared.ego.kinematic.steering_tire_angle == 0.0
+
+
+def test_absent_steering_stays_absent_after_normalization_and_preparation() -> None:
+    _, prepared = prepare_protobuf_frame()
+
+    assert not prepared.ego.kinematic.HasField("steering_tire_angle")
+    assert all(
+        not agent.state.kinematic.HasField("steering_tire_angle") for agent in prepared.agents
+    )
+
+
+def test_steering_does_not_change_identity_order_visibility_or_timestamps() -> None:
+    normalized, prepared = prepare_protobuf_frame(steering=0.25)
+
+    assert normalized.sim_time_ns == 300
+    assert normalized.ego.agent_id == 0
+    assert normalized.ego.sim_tracking_id == 900
+    assert list(normalized.agents) == [91, 44]
+    assert prepared.ego.kinematic.time_ns == 100
+    assert [agent.state.kinematic.time_ns for agent in prepared.agents] == [150, 200]
+    assert [agent.tracking_id for agent in prepared.agents] == [91, 44]
+    assert [agent.entity_name for agent in prepared.agents] == ["AlphaVehicle", "CutInVehicle"]
+    assert not prepared.agents[0].state.kinematic.HasField("steering_tire_angle")
+    assert prepared.agents[1].state.kinematic.steering_tire_angle == -0.25
 
 
 def test_registry_assigns_runner_ids_by_stable_entity_order_and_keeps_them() -> None:

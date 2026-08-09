@@ -1,10 +1,10 @@
 [project]
 name = "simcore"
-version = "0.4.0"
+version = "0.4.1"
 description = "PISA simulation core - drives the simulation loop via gRPC"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = ["pisa-api>=0.4.1", "pyyaml>=6.0.3", "rich>=15.0.0"]
+dependencies = ["pisa-api>=0.4.3", "pyyaml>=6.0.3", "rich>=15.0.0"]
 
 [build-system]
 requires = ["setuptools>=61"]
@@ -14,7 +14,7 @@ build-backend = "setuptools.build_meta"
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [tool.uv.sources]
-pisa-api = { git = "https://github.com/PISA-Hut/pisa-api.git", rev = "d2184c6fe9f9bfbecb89a3f7ca088d6ba71df6ce" }
+pisa-api = { git = "https://github.com/PISA-Hut/pisa-api.git", rev = "92c5357ad4ecb36cc5df7f9c93b9bddfa407a7b7" }
 
 [tool.setuptools.packages.find]
 include = ["simcore*"]

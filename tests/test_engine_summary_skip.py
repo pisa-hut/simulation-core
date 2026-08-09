@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import grpc
 import pytest
+from pisa_api import control_pb2, runtime_frame_pb2
 
 import simcore.engine as engine_module
 from simcore.engine import (
@@ -11,6 +12,7 @@ from simcore.engine import (
     _scenario_source_base_path,
 )
 from simcore.execution import ConcreteOutcome, RetryHint, ScenarioExecutionError
+from simcore.runtime_actors import EpisodeActorRegistry
 from simcore.sampler import Sample
 
 
@@ -931,3 +933,74 @@ def test_run_concrete_records_reset_frame_at_time_zero_before_stepping(
     assert sim_step_times == [("ctrl_initial", 100_000_000)]
     assert av_step_times == [(["after_step"], 100_000_000)]
     assert monitor.finalize_calls == [("finished", "monitor_stop")]
+
+
+def test_closed_loop_forwards_av_ackermann_control_without_using_observed_steering(
+    tmp_path: Path,
+) -> None:
+    class NormalizingMonitor(FakeMonitor):
+        def __init__(self) -> None:
+            super().__init__(status=None)
+            self.actor_registry = EpisodeActorRegistry()
+
+        def prepare_runtime_frame(self, runtime_frame):
+            return self.actor_registry.normalize(runtime_frame)
+
+        def should_stop(self, check_external_quit=True):
+            return check_external_quit and len(self.updates) >= 3
+
+    def runtime_frame(sim_time_ns: int, steering: float):
+        value = runtime_frame_pb2.RuntimeFrame(sim_time_ns=sim_time_ns)
+        value.ego.tracking_id = 900
+        value.ego.object.entity_name = "EgoVehicle"
+        value.ego.object.state.kinematic.time_ns = sim_time_ns
+        value.ego.object.state.kinematic.steering_tire_angle = steering
+        return value
+
+    def ackermann(steering: float):
+        value = control_pb2.CtrlCmd(mode=control_pb2.CtrlMode.ACKERMANN)
+        value.payload.update({"steering_angle": steering})
+        return value
+
+    initial_control = ackermann(-0.7)
+    next_control = ackermann(0.6)
+    final_control = ackermann(0.5)
+    simulator_calls = []
+    av_observations = []
+
+    def sim_step(control, sim_time_ns):
+        simulator_calls.append((control.SerializeToString(), sim_time_ns))
+        return runtime_frame(sim_time_ns, steering=0.25)
+
+    def av_reset(output_related, sps, observation):
+        av_observations.append(observation)
+        return initial_control
+
+    def av_step(observation, sim_time_ns):
+        av_observations.append(observation)
+        return next_control if sim_time_ns == 100_000_000 else final_control
+
+    engine = make_engine(tmp_path, finished=False)
+    engine._dt_s = 0.1
+    engine._speedup_ratio = 0
+    engine.monitor = NormalizingMonitor()
+    engine.sim = SimpleNamespace(
+        reset=lambda output_related, sps, params: runtime_frame(0, steering=0.25),
+        step=sim_step,
+    )
+    engine.av = SimpleNamespace(reset=av_reset, step=av_step)
+
+    engine.run_concrete("case_1", sps=None)
+
+    assert simulator_calls == [
+        (initial_control.SerializeToString(), 100_000_000),
+        (next_control.SerializeToString(), 200_000_000),
+    ]
+    assert [observation.ego.kinematic.steering_tire_angle for observation in av_observations] == [
+        0.25,
+        0.25,
+        0.25,
+    ]
+    assert all(
+        observation.ego.kinematic.HasField("steering_tire_angle") for observation in av_observations
+    )

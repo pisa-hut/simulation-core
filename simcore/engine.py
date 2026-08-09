@@ -536,9 +536,7 @@ class SimulationEngine:
                     parameter_hash=parameter_hash,
                 )
             with profiler.lifecycle_phase("pre_reset_condition_check"):
-                evaluate_stop_condition = getattr(
-                    self.monitor, "evaluate_stop_condition", None
-                )
+                evaluate_stop_condition = getattr(self.monitor, "evaluate_stop_condition", None)
                 if callable(evaluate_stop_condition):
                     pre_reset_stop = evaluate_stop_condition()
                 else:
@@ -637,9 +635,7 @@ class SimulationEngine:
                                     identity_visibility=getattr(
                                         self, "_observation_identity", "none"
                                     ),
-                                    observation_order=getattr(
-                                        self, "_observation_order", "stable"
-                                    ),
+                                    observation_order=getattr(self, "_observation_order", "stable"),
                                     shuffle_key=str(effective_sample_id),
                                 )
                             else:

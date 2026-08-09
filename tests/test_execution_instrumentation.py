@@ -65,9 +65,7 @@ def test_timing_profiler_uses_integer_nanoseconds_and_conserves_iteration(
     assert row["condition_evaluate_ns"] == 10
     assert row["loop_iteration_total_ns"] == 30
     assert row["unattributed_ns"] == 20
-    assert row["loop_iteration_total_ns"] == (
-        row["condition_evaluate_ns"] + row["unattributed_ns"]
-    )
+    assert row["loop_iteration_total_ns"] == (row["condition_evaluate_ns"] + row["unattributed_ns"])
     assert profiler.lifecycle_ns["monitor_reset"] == 10
     assert profiler.lifecycle_ns["episode_total"] == 70
     assert all(
@@ -114,9 +112,7 @@ def test_timing_profiler_writes_expected_artifact_schema(tmp_path: Path) -> None
     assert summary["transition_count"] == 0
     assert summary["terminal_check_count"] == 1
     assert summary["step_phases"]["condition_evaluate"]["count"] == 1
-    assert isinstance(
-        summary["lifecycle"]["instrumentation_artifact_write_ns"], int
-    )
+    assert isinstance(summary["lifecycle"]["instrumentation_artifact_write_ns"], int)
     assert summary["measurement"]["overhead_policy"] == "included_not_subtracted"
     assert summary["measurement"]["artifact_write_finalization_excluded"] is True
 
@@ -317,9 +313,7 @@ def test_rpc_error_writes_incomplete_artifact_with_failed_phase(tmp_path: Path) 
     with pytest.raises(ScenarioExecutionError, match="sim unavailable"):
         engine.run_concrete("case_1", sps=None)
 
-    summary = json.loads(
-        (tmp_path / "case_1" / "timing" / "phase_summary.json").read_text()
-    )
+    summary = json.loads((tmp_path / "case_1" / "timing" / "phase_summary.json").read_text())
     assert summary["status"] == "error"
     assert summary["incomplete"] is True
     assert summary["error"] == {
@@ -367,9 +361,7 @@ def test_keyboard_interrupt_writes_incomplete_artifact_and_reraises(tmp_path: Pa
     with pytest.raises(KeyboardInterrupt):
         engine.run_concrete("case_1", sps=None)
 
-    summary = json.loads(
-        (tmp_path / "case_1" / "timing" / "phase_summary.json").read_text()
-    )
+    summary = json.loads((tmp_path / "case_1" / "timing" / "phase_summary.json").read_text())
     assert summary["status"] == "error"
     assert summary["incomplete"] is True
     assert summary["error"]["type"] == "KeyboardInterrupt"
@@ -390,9 +382,7 @@ def test_monitor_finalize_error_is_timed_and_does_not_suppress_artifact(
     with pytest.raises(RuntimeError, match="summary unavailable"):
         engine.run_concrete("case_1", sps=None)
 
-    summary = json.loads(
-        (tmp_path / "case_1" / "timing" / "phase_summary.json").read_text()
-    )
+    summary = json.loads((tmp_path / "case_1" / "timing" / "phase_summary.json").read_text())
     assert summary["status"] == "error"
     assert summary["incomplete"] is True
     assert summary["error"]["phase"] == "monitor_finalize"

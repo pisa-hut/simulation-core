@@ -268,9 +268,7 @@ class IterationTiming:
         self._row["terminal_check"] = bool(terminal_check)
         self._row["transition_completed"] = bool(transition_completed)
         exclusive_ns = sum(
-            value
-            for phase in STEP_PHASES
-            if (value := self._row[f"{phase}_ns"]) is not None
+            value for phase in STEP_PHASES if (value := self._row[f"{phase}_ns"]) is not None
         )
         self._row["loop_iteration_total_ns"] = total_ns
         self._row["unattributed_ns"] = total_ns - exclusive_ns
@@ -303,9 +301,7 @@ class TimingExecutionProfiler:
         self.clock_name = CLOCK_NAME if clock_ns is time.perf_counter_ns else "injected_clock_ns"
         self.output_dir = output_base / identity.concrete_key / config.output_dir
         self.rows: list[dict[str, Any]] = []
-        self.lifecycle_ns: dict[str, int | None] = {
-            phase: None for phase in LIFECYCLE_PHASES
-        }
+        self.lifecycle_ns: dict[str, int | None] = {phase: None for phase in LIFECYCLE_PHASES}
         self.transition_count = 0
         self.terminal_check_count = 0
         self.invariant_errors: list[str] = []
@@ -417,9 +413,7 @@ class TimingExecutionProfiler:
         if self.clock_name == CLOCK_NAME:
             clock_info = time.get_clock_info("perf_counter")
             clock_implementation = clock_info.implementation
-            clock_resolution_ns: int | None = max(
-                1, math.ceil(clock_info.resolution * 1e9)
-            )
+            clock_resolution_ns: int | None = max(1, math.ceil(clock_info.resolution * 1e9))
         else:
             clock_implementation = getattr(
                 self.clock_ns, "__qualname__", type(self.clock_ns).__qualname__

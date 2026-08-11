@@ -74,7 +74,7 @@ wheels = [
 [[package]]
 name = "pisa-api"
 version = "0.4.3"
-source = { git = "https://github.com/PISA-Hut/pisa-api.git?rev=92c5357ad4ecb36cc5df7f9c93b9bddfa407a7b7#92c5357ad4ecb36cc5df7f9c93b9bddfa407a7b7" }
+source = { git = "https://github.com/pisa-hut/pisa-api.git#92c5357ad4ecb36cc5df7f9c93b9bddfa407a7b7" }
 dependencies = [
     { name = "grpcio" },
     { name = "protobuf" },
@@ -195,7 +195,7 @@ wheels = [
 
 [[package]]
 name = "simcore"
-version = "0.4.1"
+version = "0.4.3"
 source = { editable = "." }
 dependencies = [
     { name = "pisa-api" },
@@ -211,7 +211,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pisa-api", git = "https://github.com/PISA-Hut/pisa-api.git?rev=92c5357ad4ecb36cc5df7f9c93b9bddfa407a7b7" },
+    { name = "pisa-api", git = "https://github.com/pisa-hut/pisa-api.git" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "rich", specifier = ">=15.0.0" },
 ]
